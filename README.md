@@ -107,6 +107,15 @@ xychart-beta
 
 ---
 
+### Laptop Vega iGPU (`gfx90c`, Ryzen 5 PRO 4650U, 16 GB UMA)
+
+Measured on Arch Linux (`7.3.9-arch1-1`, ROCm `5.7.0.416eae89` with `HSA_OVERRIDE_GFX_VERSION=9.0.0`), running `Qwen4-35B-A3B UD-IQ2_XXS` (`--kv q4_0 --kv-grow --spec 3 --prefill 2048 --mmap-experts --ram-keep-gib 4`, desktop-safe guard `--vram-reserve-mib 2048 --expert-cache 960` → 1,125 slots / 0.96 GiB, 376-row / 238-Qwen4-row `gfx900-rocblas-5.7.0.416eae89.txt`, GCN5 Wave64 DPP `quad_perm`, `STRATA_HIP_SWIGLU_FUSED=1`):
+
+| Workload (`--prompt-cache 0`) | Early HIP (`6dbe768`) | Tuned `v0.7` (Median) | Peak Run | Uplift vs. `6dbe768` | Cache Hit |
+|---|---:|---:|---:|---:|---:|
+| **Short (`128 -> 128`, 3 runs)** | `20.7 PP / 4.9 TG` | **`27.0 PP / 7.6 TG`** (`4.86 s` TTFT) | `27.9 PP / 9.3 TG` | **+30.4% PP / +55.1% TG** | `60.1%` |
+| **Long (`4096 -> 128`, 2 runs)** | `59.8 PP / 6.8 TG` | **`80.2 PP / 12.0 TG`** (`51.25 s` TTFT) | `81.1 PP / 12.4 TG` | **+34.1% PP / +76.5% TG** | `58.0%` |
+
 ## Linux `/dev/kfd` Host Tuning (Dedicated Inference Box)
 
 To unlock 100% expert DMA pinning (9.39 GiB) and maximum throughput on a 16 GB RAM Linux host:

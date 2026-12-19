@@ -71,6 +71,12 @@ Concise, machine-oriented guide for coding agents and LLMs working on `μStrata`
 
 ---
 
+### Vega iGPU (`gfx90c`, Ryzen 5 PRO 4650U, 16 GB UMA) Notes
+- **Verified config:** `HSA_OVERRIDE_GFX_VERSION=9.0.0`, `--kv q4_0 --kv-grow --spec 3 --prefill 2048 --mmap-experts --ram-keep-gib 4`, `STRATA_UMA_HEADROOM_GIB=3`, `STRATA_HIP_SWIGLU_FUSED=1`, `STRATA_TSUM=1`, `STRATA_HIP_PROMPT_F16=1`, 376-row / 238-Qwen4-row `gfx900-rocblas-5.7.0.416eae89.txt`.
+- **Desktop safety guard (Hyprland/Wayland):** Always keep `--vram-reserve-mib 2048 --expert-cache 960` (1,125 slots / 0.96 GiB) and `kNoLendMinKeepMib = 1024` (`kfd_quiet.hpp`); smaller reserves (e.g. `1024 MiB` with 4.3 GiB cache) caused AMDGPU CS OOM crashes on desktop compositors.
+- **Verified throughput (`Qwen4-35B-A3B UD-IQ2_XXS`, `--prompt-cache 0`):** Short (`128->128`) **`27.0 PP / 7.6 TG`** (peak `27.9 / 9.3`); Long (`4096->128`) **`80.2 PP / 12.0 TG`** (peak `81.1 / 12.4`).
+- **Ruled out on `gfx90c`:** `STRATA_EXP_MODE=8` regresses warm decode (`7.2 -> 6.4 tok/s`) due to Wave64 LDS/VGPR occupancy (keep OFF on Vega; ON on RDNA2 `gfx1034`).
+
 ## 5. Multi-Model Switching & On-Demand Vision
 
 - **On-demand switching:** Set `"switch_on_request": true` in each `terminal/strata-*.json`. `serve/models.py` auto-discovers all `strata-*.json` files and `Service.switch_model` enforces strictly **one resident model at a time** (~35–39 s swap).
