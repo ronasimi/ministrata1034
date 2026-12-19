@@ -99,6 +99,7 @@ Controlled A/B benchmark suite on a headless Arch Linux (`7.3.9-arch1-1`, ROCm `
 | **Exp 4A: `STRATA_ADAPT_OVERLAP=1`** | 1692.8 | 168.2 | 18.8 / 19.1 | 3877 MiB (203) | 100% stable on `/dev/kfd` (faulted on WDDM); +6.1% long TG |
 | **Exp 5: Combined Optimal (`--prefill 512`, 5-run median)** | 1658.2 | 175.6 | **22.7 / 22.2** | 3912 MiB (168) | **+17.6% / +23.3% decode**, 0 `dmesg` faults, 54.0% / 52.7% hit |
 | **Exp 6: Combined Optimal + `--prefill auto`** | — | **228.2** | — / 20.1 | 3914 MiB (166) | Unlocks small-card prompt path; **+35.4% PP** (4k TTFT `23.4 s -> 18.0 s`) |
+| **Exp 7: +`res160` + Qwen4 rocBLAS (221 rows) + `--pcie-frac 0.35`** | 1664.3 | **228.5** | **22.4 / 22.6** | 3988 MiB (92) | **788 slots (0.73 GiB)**, 58.1% hit, **+35.5% PP / +25.6% long TG**; 0 `dmesg` faults |
 | **Live HTTP + On-Demand CPU Vision (`--vision`)** | — | **196.2** | — / 20.7 | 3914 MiB (166) | 4,259-tok HTTP prompt; 64×64 PNG vision query answered in `5.58 s` (0 MiB VRAM) |
 
 ### RX 6400 Progression: Baseline to Optimized
