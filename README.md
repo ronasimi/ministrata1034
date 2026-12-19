@@ -101,6 +101,24 @@ Controlled A/B benchmark suite on a headless Arch Linux (`7.3.9-arch1-1`, ROCm `
 | **Exp 6: Combined Optimal + `--prefill auto`** | — | **228.2** | — / 20.1 | 3914 MiB (166) | Unlocks small-card prompt path; **+35.4% PP** (4k TTFT `23.4 s -> 18.0 s`) |
 | **Live HTTP + On-Demand CPU Vision (`--vision`)** | — | **196.2** | — / 20.7 | 3914 MiB (166) | 4,259-tok HTTP prompt; 64×64 PNG vision query answered in `5.58 s` (0 MiB VRAM) |
 
+### RX 6400 Progression: Baseline to Optimized
+
+```mermaid
+xychart-beta
+    title "Qwen4-35B-A3B Prefill Throughput (tok/s)"
+    x-axis ["llama.cpp", "Linux Base", "VRAM Cache", "Full Pin", "Optimal p512", "Optimal Auto"]
+    y-axis "Prefill (tok/s)" 0 --> 250
+    bar [58.4, 168.6, 169.1, 175.1, 175.6, 228.2]
+```
+
+```mermaid
+xychart-beta
+    title "Qwen4-35B-A3B Decode Throughput (tok/s)"
+    x-axis ["llama.cpp", "Base Long", "Base Short", "Full Pin", "VRAM Cache", "Optimal Long", "Optimal Short"]
+    y-axis "Decode (tok/s)" 0 --> 26
+    bar [9.0, 18.0, 19.3, 19.1, 21.2, 22.2, 22.7]
+```
+
 ## Changes Since Fork
 
 - **Linux `/dev/kfd` Optimal Profile (`terminal/strata-qwen4-linux-optimal.json`):** Tuned Qwen4 35B-A3B config with 128k `q4_0` KV-resident (`20480`), `--prefill auto`, `--expert-cache auto --vram-reserve-mib 256` (676 slots), full 9.39 GiB expert pinning (`STRATA_PARTIAL_PIN_GIB=10.0`), `STRATA_MEGAKERNEL=1`, `STRATA_ADAPT_OVERLAP=1`, and on-demand CPU vision (`strata-vision`, `mmproj-F16.gguf`, `gpu: false`, `idle_s: 120`, zero VRAM overhead).
