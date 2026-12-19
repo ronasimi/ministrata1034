@@ -55,19 +55,25 @@ Concise, machine-oriented guide for coding agents and LLMs working on `μStrata`
 | `--expert-cache auto` | **ON** | **ON** | Lets prefill borrow expert cache slots instead of allocating separate ~292 MiB buffers. |
 | `--vram-reserve-mib` | **`160`** (788 slots, 92 MiB free) | **`256`** | `160` adds +112 GPU expert slots (+12–15% long TG) safely on `/dev/kfd`. |
 | `--prefill` | **`auto`** | `512` | `auto` unlocks small-card prompt path (**+30% PP**: `175.6 -> 228.5 tok/s`). |
-| `--pcie-frac` | **`0.35`** | auto | Avoids slow 1st request while auto-calibrating up from `0.09`. |
+| `--pcie-frac` | **`0.25`** *(was `0.35`)* | auto | Beats `0.35` by +4.2% (mixed-20) to +15.8% (R2_4k) TG on PCIe 3.0 ×4 + i7-4790; avoids PCIe straggler. |
+| `STRATA_LM_BORROW` | **`1`** *(opt-in)* | — | With `STRATA_PREFILL_LAYER_MAJOR=1 STRATA_LM_HIP=1 STRATA_PREFILL_LM_R=host STRATA_PREFILL_LM_TOKENS=8192`: borrows idle cache slots for `>=3072`-tok prompts (1 super-chunk pass; 4k PP `304–326 tok/s`, 8k PP `343.8 tok/s`, 0 extra VRAM). |
 | `STRATA_ARENA_PIN_GIB` | **UNSET** (100% pin, 9.39 GiB) | `5` (WDDM cap) | Requires Linux `ulimit -l unlimited`, `amdgpu.gttsize=12288`, `ttm.pages_limit=3145728`. Note: Qwen4's resident arena reads `STRATA_ARENA_PIN_GIB`, while `FileExpertSource` reads `STRATA_PARTIAL_PIN_GIB`. |
 | `STRATA_MEGAKERNEL` | **`1`** | **`0`** | +2–4% decode on all 12 CUs (`/dev/kfd`); regresses -4–6% under WDDM. |
 | `STRATA_ADAPT_OVERLAP` | **`1`** | **`0`** | +6% long decode on `/dev/kfd`; refused/faults under Windows HIP WDDM. |
 | `STRATA_PREFILL_COPY_EVENT_EVERY` | **`1`** (default) | `1` | KFD event overhead is negligible; `4/8/16` are flat. |
 | `--spec` | **`2`** | **`2`** | `--spec 1` is CLI-rejected with `--mtp`; `--spec 3/4` regress decode (-3% to -16%) due to wider verify windows routing more unique experts. |
-| `STRATA_ROCBLAS_TUNING` | `terminal/tools/hip` | `terminal\tools\hip` | **Must match exact `rocBLAS` version** AND contain Qwen4 `n_embd=2048` rows (frees 22 MiB workspace VRAM + +9.5% long TG). |
+| `STRATA_ROCBLAS_TUNING` | `terminal/tools/hip` | `terminal\tools\hip` | **Must match exact `rocBLAS` version**, have **zero duplicate keys** (otherwise silently rejected), and contain Qwen4 `n_embd=2048` rows (+15.9–19.5% 4k PP). |
 
 ### Ruled-Out / Do-Not-Enable Settings on `gfx1034`
 - **Static 2 MiB hugepages (`vm.nr_hugepages=4850`):** Measured completely flat vs. `transparent_hugepage=madvise` (`228.4` vs `228.3` PP; `20.1` vs `20.1` TG) while permanently locking 9.5 GiB RAM. **Do not enable.**
 - **RDNA3 DPP `row_xmask` (`0x160..0x16f`):** RDNA3+ (`gfx11+`) only; produces NaN/non-finite logits on RDNA2 `gfx1034`. Always use RDNA2 `quad_perm`/`row_bcast`/`permlanex16` + `__shfl_xor_sync`.
 - **`--kv-resident > 20480` on 4 GB VRAM:** Fits up to `49152` without OOM, but trades down expert cache slots (`213 -> 41`), dropping decode by `-13%`.
 - **Larger Qwen4 quants (`IQ3_M` / `Q3_K_M` / `Q4_K_M`) on 16 GB RAM:** Exceed 15.5 GiB usable RAM and spill to SATA SSD (`<80 PP / 4–8 TG`). `IQ2_S` is the sweet spot.
+- **`HSA_ENABLE_SDMA=0` on `gfx1034`:** Standalone H2D is flat (`3.211` vs `3.192 GB/s`), but end-to-end regresses heavily (`-8.9%` short PP, `-13.3%` 4k PP, `-7.7%` TG) because compute blit shaders contend with the 12 CUs. Keep SDMA enabled (default).
+- **`--adapt-swaps 0` (static offline profile):** Collapses mixed-chat hit rate from `52.6%` to `13.5%` (`-9.5%` TG). Keep online adaptation (`--adapt-swaps 96`) on top of `--expert-profile`.
+- **`STRATA_IQ_MT_MIN=1` / `STRATA_IQ256_GATHER=1` on Haswell (i7-4790):** Regresses decode `-1.5%` to `-1.9%`; Haswell `vpgatherqq` is slower than scalar loads.
+- **`--spec 3 --spec-min-p <P>` dynamic depth:** Removes fixed `--spec 3` regression (`-4.4%`) but peaks at only `+1.4%` median (`p=0.50`, below 3% bar). Keep `--spec 2` default.
+- **`--pool-workers > 3` (HT siblings on i7-4790):** Only `+1.0–1.5%` end-to-end TG (`59.5%` of 4-core cycles are spinning on GPU/PCIe). Keep default 3 physical workers (cores 1–3).
 
 ---
 
