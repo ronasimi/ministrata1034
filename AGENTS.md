@@ -1,6 +1,6 @@
-# AGENTS.md — Technical & Optimization Reference for `ministrata-1034`
+# AGENTS.md — Technical & Optimization Reference for `μStrata` (`uStrata`)
 
-Concise, machine-oriented guide for coding agents and LLMs working on `ministrata-1034` (PolyStrata/Strata fork tuned for 4 GB AMD RDNA2 `gfx1034` GPUs: RX 6400, RX 6500M, RX 6500 XT).
+Concise, machine-oriented guide for coding agents and LLMs working on `μStrata` (`uStrata`) (PolyStrata/Strata fork tuned for 4 GB AMD RDNA2 `gfx1034` GPUs: RX 6400, RX 6500M, RX 6500 XT).
 
 ---
 

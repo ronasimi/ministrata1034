@@ -1,4 +1,4 @@
-# ministrata-1034
+# μStrata
 
 Fast, local Mixture-of-Experts (MoE) LLM serving tuned for **4 GB RDNA2 GPUs** (`gfx1034`: AMD Radeon RX 6400, RX 6500M, RX 6500 XT) with **16 GB system RAM**.
 
@@ -18,7 +18,7 @@ Built on [PolyStrata / Strata](docs/POLYSTRATA-README.md) with `gfx1034`-specifi
 **Prerequisites:** Linux with ROCm (HIP + rocBLAS), Python 3.10+ (`venv`), `curl`, `cmake` + `ninja`, user in `render` and `video` groups, 16 GB RAM.
 
 ```bash
-git clone https://github.com/ronasimi/ministrata1034.git && cd ministrata1034
+git clone https://github.com/ronasimi/uStrata.git && cd uStrata
 ./install.sh --models qwen4 --with-vision   # or ./install.sh for all models (~54 GB)
 ```
 
@@ -37,8 +37,8 @@ ministrata qwen4                            # OpenAI API on http://0.0.0.0:8080/
 **Prerequisites:** Windows 10/11, AMD ROCm / HIP SDK (`ROCM_PATH` or `HIP_PATH` set), Python 3.10+, `curl.exe`.
 
 ```powershell
-git clone https://github.com/ronasimi/ministrata1034.git
-cd ministrata1034
+git clone https://github.com/ronasimi/uStrata.git
+cd uStrata
 .\install.ps1 -Models qwen4                 # builds strata.exe + tune_rocblas.exe, auto-tunes rocBLAS, packs Qwen4
 ```
 
