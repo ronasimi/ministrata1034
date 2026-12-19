@@ -80,3 +80,40 @@ Each model keeps its own license (Apache-2.0 for Mellum and MiniCPM5; see the Qw
 
 Engine: [PolyStrata](https://github.com/simplexai-labs/PolyStrata) / [Strata](https://github.com/Niko1221/Strata) -
 their README is kept in `docs/POLYSTRATA-README.md`. Third-party code under `engine/third_party/` keeps its own licenses.
+
+---
+
+## Headless Desktop RX 6400 (`gfx1034`, PCIe 3.0 x4) — Linux `/dev/kfd` Benchmarks
+
+Controlled A/B benchmark suite on a headless Arch Linux (`7.3.9-arch1-1`, ROCm `10.2.0` / rocBLAS `5.8.0`, `/dev/kfd`) host with an **AMD Radeon RX 6400** (4 GB VRAM, 12 CUs, PCIe 3.0 x4 ~3.2 GB/s), **Intel Core i7-4790** (4C/8T), and **16 GB RAM** running `Qwen4-35B-A3B-GSQ-RCO-IQ2_S` (9.39 GiB expert arena, 128k context, `q4_0` KV-resident 20,480, MTP `--spec 2`).
+
+**Protocol:** Deterministic 128-token (`short`) and 4,096-token (`long`) prompts -> 128 generated tokens, `--prompt-cache 0`, 1 warmup + 3 timed runs per A/B config (5 timed runs for Combined Optimal).
+
+| Config | Short TTFT (ms) | Long PP (tok/s) | Short / Long TG (tok/s) | Peak VRAM (Free) | Notes |
+|---|---:|---:|---:|---:|---|
+| **Linux Baseline** (`ec=212`, `prefill=512`, 5 GiB pin, `MK=0`, `OV=0`) | 1689.9 | 168.6 | 19.3 / 18.0 | 3876 MiB (204) | Windows-equivalent settings; 213 slots, 28.4% / 29.2% hit |
+| **Exp 1A: `--expert-cache auto --vram-reserve-mib 256`** | 1786.1 | 169.1 | 21.0 / 21.2 | 3916 MiB (165) | **675 slots (0.62 GiB)** via slot-borrowing; +17.8% long TG |
+| **Exp 1B: `--kv-resident 49152`** (`ec=212`) | 1727.5 | — | 16.8 / — | 3873 MiB (207) | 2.4× Windows resident KV without OOM (trades down cache to 41 slots) |
+| **Exp 2: 100% Pinned Experts** (9.39 GiB KFD DMA) | **1560.6** | 175.1 | 19.0 / 19.1 | 3875 MiB (205) | Full `cudaHostRegister PORTABLE`; -7.7% TTFT, +3.9% PP, +6.1% long TG |
+| **Exp 3: `STRATA_MEGAKERNEL=1`** (all 12 CUs) | 1697.6 | 168.3 | 20.0 / 18.4 | 3877 MiB (203) | Zero stalls; +3.6% / +2.2% decode (reverses WDDM -4..6% regression) |
+| **Exp 4A: `STRATA_ADAPT_OVERLAP=1`** | 1692.8 | 168.2 | 18.8 / 19.1 | 3877 MiB (203) | 100% stable on `/dev/kfd` (faulted on WDDM); +6.1% long TG |
+| **Exp 5: Combined Optimal (`--prefill 512`, 5-run median)** | 1658.2 | 175.6 | **22.7 / 22.2** | 3912 MiB (168) | **+17.6% / +23.3% decode**, 0 `dmesg` faults, 54.0% / 52.7% hit |
+| **Exp 6: Combined Optimal + `--prefill auto`** | — | **228.2** | — / 20.1 | 3914 MiB (166) | Unlocks small-card prompt path; **+35.4% PP** (4k TTFT `23.4 s -> 18.0 s`) |
+| **Live HTTP + On-Demand CPU Vision (`--vision`)** | — | **196.2** | — / 20.7 | 3914 MiB (166) | 4,259-tok HTTP prompt; 64×64 PNG vision query answered in `5.58 s` (0 MiB VRAM) |
+
+## Changes Since Fork
+
+- **Linux `/dev/kfd` Optimal Profile (`terminal/strata-qwen4-linux-optimal.json`):** Tuned Qwen4 35B-A3B config with 128k `q4_0` KV-resident (`20480`), `--prefill auto`, `--expert-cache auto --vram-reserve-mib 256` (676 slots), full 9.39 GiB expert pinning (`STRATA_PARTIAL_PIN_GIB=10.0`), `STRATA_MEGAKERNEL=1`, `STRATA_ADAPT_OVERLAP=1`, and on-demand CPU vision (`strata-vision`, `mmproj-F16.gguf`, `gpu: false`, `idle_s: 120`, zero VRAM overhead).
+- **ROCm 10.2.0 / rocBLAS 5.8.0 Tuning Tables (`terminal/tools/hip/gfx1034-rocblas-5.8.0*.txt`):** Added `gfx1034` solution tables for rocBLAS 5.8.0 (112 rows, 92 solutions).
+- **Deterministic Benchmark Suite (`terminal/bench_deterministic.py`):** Added routing-entropy-controlled benchmark script across R0/R1/R2 regimes.
+- **Host OS Tuning (Arch Linux `/dev/kfd`):**
+  - Kernel cmdline: `mitigations=off pcie_aspm=off amdgpu.ppfeaturemask=0xffffffff amdgpu.gttsize=12288 ttm.pages_limit=3145728 ttm.page_pool_size=3145728 transparent_hugepage=madvise nowatchdog intel_idle.max_cstate=2`
+  - Unlimited `memlock` (`/etc/security/limits.d/99-inference-memlock.conf` + systemd `DefaultLimitMEMLOCK=infinity`), `zram0` (4 GiB, `pri=100`) + `/swapfile` (8 GiB, `pri=10`), `noatime,commit=60` ext4 mount flags, `/etc/sysctl.d/99-inference.conf`, CPU `performance` + GPU DPM `high`, and persistent `systemd --user` service (`ministrata.service`) with `tty1` autologin + linger.
+
+### Comparison vs. `llama.cpp` Baseline
+
+Compared against historical local `llama.cpp` (`Qwen4-35B-A3B` IQ2_XXS, Ryzen 5 PRO 4650U / Renoir) baselines:
+- **Best `llama.cpp` PP:** `58.42 tok/s` (2-run median `56.53 tok/s` on 2,048 fresh tokens, `6.12 tok/s` TG; `-ngl 0 -c 65536 -ctk q8_0 -ctv q8_0 -fa auto -b 2048 -ub 512 -t 8 -tb 8 --spec-type none`)
+- **Best `llama.cpp` TG:** `8.95 tok/s` (`8.16–8.64 tok/s` with MTP1 vs. `6.02–6.18 tok/s` without MTP; `-t 4 -tb 8 --spec-type draft-mtp --spec-draft-n-max 1`)
+- **Overall `llama.cpp` median (83 eligible runs):** `40.31 tok/s` PP / `6.59 tok/s` TG; no completed vision/media throughput result.
+- **`ministrata-1034` Linux `/dev/kfd` RX 6400 speedup:** **~3.9× peak PP** (`228.2` vs. `58.42 tok/s`; **5.7×** vs. median), **~2.5× peak TG** (`22.7` vs. `8.95 tok/s`; **3.4×** vs. median), plus working on-demand CPU vision (`5.58 s` end-to-end, `0 MiB` VRAM).
