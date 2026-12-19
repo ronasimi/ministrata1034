@@ -1,25 +1,30 @@
 #!/usr/bin/env bash
-# install.sh - set up ministrata-1034 on a fresh machine (Linux, ROCm, RX 6500M / gfx1034 class GPU).
+# install.sh - set up ministrata-1034 on Linux (ROCm /dev/kfd, RX 6400 / RX 6500M / gfx1034 class GPU).
 #
-#   ./install.sh                         everything: venv, both engines, all models (~54 GB download)
-#   ./install.sh --models mellum         only some models: mellum-instruct, mellum-think, minicpm5, qwen4
+#   ./install.sh                         everything: venv, engines, auto rocBLAS tuning, all models (~54 GB)
+#   ./install.sh --models qwen4          only some models: mellum-instruct, mellum-think, minicpm5, qwen4
 #                                        (comma list; "mellum" = both Mellums; "none" = skip downloads)
-#   ./install.sh --no-build              skip the engine builds (e.g. already built)
+#   ./install.sh --no-build              skip engine builds (e.g. already built)
+#   ./install.sh --skip-tune             skip automatic rocBLAS GEMM tuning
+#   ./install.sh --force-tune            re-run rocBLAS tuning even if a matching table exists
+#   ./install.sh --with-vision           also build CPU on-demand vision encoder (strata-vision)
 #   ./install.sh --no-link               do not symlink `ministrata` into ~/.local/bin
 #
-# Safe to re-run: finished steps are skipped (downloads are verified and resumed, builds are incremental).
-# Prerequisites: ROCm with HIP + rocBLAS (ROCM_PATH or /opt/rocm), python3 (3.10+) with venv, curl, cmake + ninja
-# (or the venv installs them), ~16 GB RAM recommended. HF_TOKEN is used for downloads if set.
+# Safe to re-run: finished steps are skipped (downloads resume & verify, builds are incremental).
+# Prerequisites: Linux + ROCm (HIP + rocBLAS), python3 (3.10+) with venv, curl, cmake + ninja, ~16 GB RAM.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 T="$ROOT/terminal"; M="$ROOT/models"; PY="$T/.venv/bin/python"
-MODELS="all"; BUILD=1; LINK=1
+MODELS="all"; BUILD=1; LINK=1; TUNE=1; FORCE_TUNE=0; VISION=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --models) MODELS="$2"; shift 2 ;;
     --no-build) BUILD=0; shift ;;
     --no-link) LINK=0; shift ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --skip-tune) TUNE=0; shift ;;
+    --force-tune) FORCE_TUNE=1; shift ;;
+    --with-vision) VISION=1; shift ;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "install.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -29,7 +34,7 @@ die()  { printf '\033[31mxx %s\033[0m\n' "$*" >&2; exit 1; }
 
 # ---------------------------------------------------------------- 1. checks
 step "checks"
-command -v python3 >/dev/null || die "python3 missing (apt install python3 python3-venv)"
+command -v python3 >/dev/null || die "python3 missing (apt/pacman install python3 python3-venv)"
 command -v curl >/dev/null || die "curl missing"
 ROCM="${ROCM_PATH:-}"
 if [ -z "$ROCM" ]; then
@@ -48,12 +53,14 @@ case "$GPU" in
   *) warn "this build is tuned for gfx1034; building for $GPU instead (GPU_ARCH=$GPU)"; export GPU_ARCH="$GPU" ;;
 esac
 id -nG | grep -qw render || warn "you are not in the 'render' group: sudo usermod -aG render,video \$USER (then log in again)"
-RB="$(ls "$ROCM"/lib/librocblas.so.*.* 2>/dev/null | head -1 || true)"
-[ -n "$RB" ] && echo "rocBLAS: $(basename "$RB")"
+UL="$(ulimit -l 2>/dev/null || echo 0)"
+if [ "$UL" != "unlimited" ] && [ "${UL:-0}" -lt 10485760 ]; then
+  warn "ulimit -l is ${UL} KiB (< 10 GiB); full expert DMA pinning needs unlimited memlock (/etc/security/limits.d/)"
+fi
 
 # ---------------------------------------------------------------- 2. python venv
 step "python venv (terminal/.venv)"
-if [ ! -x "$PY" ]; then python3 -m venv "$T/.venv" || die "python3 -m venv failed (apt install python3-venv)"; fi
+if [ ! -x "$PY" ]; then python3 -m venv "$T/.venv" || die "python3 -m venv failed"; fi
 "$T/.venv/bin/pip" install -q --upgrade pip
 "$T/.venv/bin/pip" install -q -r "$T/requirements.txt"
 echo "ok: $("$PY" --version)"
@@ -62,17 +69,28 @@ echo "ok: $("$PY" --version)"
 if [ "$BUILD" = 1 ]; then
   step "build engines (10-30 min the first time)"
   "$ROOT/build.sh" all
+  if [ "$VISION" = 1 ]; then
+    "$ROOT/build.sh" vision || warn "strata-vision build failed (install stb headers, e.g. pacman -S stb / apt install libstb-dev)"
+  fi
 fi
 
-# ---------------------------------------------------------------- 4. models
-want() {  # want <manifest key>
+# ---------------------------------------------------------------- 4. automatic rocBLAS tuning
+if [ "$TUNE" = 1 ] && [ -x "$T/build-q4lite/tune_rocblas" ]; then
+  step "automatic rocBLAS tuning (gfx1034 + Qwen4 shapes)"
+  TUNE_ARGS=(--tune-bin "$T/build-q4lite/tune_rocblas" --out-dir "$T/tools/hip" --rocm-lib "$ROCM/lib")
+  [ "$FORCE_TUNE" = 1 ] && TUNE_ARGS+=(--force)
+  "$PY" "$T/tools/hip/auto_tune_rocblas.py" "${TUNE_ARGS[@]}" || warn "rocBLAS auto-tuning failed (continuing with default rocBLAS)"
+fi
+
+# ---------------------------------------------------------------- 5. models
+want() {
   [ "$MODELS" = all ] && return 0
   local m; IFS=',' read -ra L <<<"$MODELS"
   for m in "${L[@]}"; do
     case "$m" in "$1") return 0 ;; mellum) case "$1" in mellum-*) return 0 ;; esac ;; esac
   done; return 1
 }
-fetch() {  # fetch <repo> <file in repo> <local path under models/> <sha256 or -> <size or ->
+fetch() {
   local repo="$1" file="$2" dst="$M/$3" sha="$4" size="$5"
   mkdir -p "$(dirname "$dst")"
   if [ -f "$dst" ]; then
@@ -101,17 +119,17 @@ if [ "$MODELS" != none ]; then
   echo "free disk: ${FREE_GB} GB (all models need ~54 GB + ~2 GB for the Qwen4 pack)"
   while IFS=$'\t' read -r key repo file local sha size; do
     want "$key" && fetch "$repo" "$file" "$local" "$sha" "$size"
-  done < <("$PY" - "$ROOT/models.manifest.json" <<'EOF'
+  done < <("$PY" - "$ROOT/models.manifest.json" <<'PYEOF'
 import json, sys
 for key, files in json.load(open(sys.argv[1])).items():
     if key.startswith("_"): continue
     for f in files:
         print("\t".join([key, f["repo"], f["file"], f["local"], f.get("sha256", "-"), str(f.get("size", "-"))]))
-EOF
+PYEOF
 )
 fi
 
-# ---------------------------------------------------------------- 5. qwen4 pack (dense tensors + MTP drafter)
+# ---------------------------------------------------------------- 6. qwen4 pack (dense tensors + MTP drafter)
 Q1="$M/qwen4/Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
 if [ -f "$Q1" ]; then
   step "qwen4 pack"
@@ -127,12 +145,12 @@ if [ -f "$Q1" ]; then
   cd "$ROOT"
 fi
 
-# ---------------------------------------------------------------- 6. point the run configs at this checkout
+# ---------------------------------------------------------------- 7. point the run configs at this checkout
 step "run configs"
-"$PY" - "$ROOT" "$ROCM" <<'EOF'
+"$PY" - "$ROOT" "$ROCM" <<'PYEOF'
 import json, os, sys
 root, rocm = sys.argv[1], sys.argv[2]
-names = ["mellum-instruct", "mellum-think", "minicpm5", "minicpm5-nothink", "qwen4", "qwen4-nothink", "qwen4-64k"]
+names = ["mellum-instruct", "mellum-think", "minicpm5", "minicpm5-nothink", "qwen4", "qwen4-nothink", "qwen4-64k", "qwen4-linux-optimal"]
 def fix(v, old):
     if isinstance(v, str): return root + v[len(old):] if v == old or v.startswith(old + "/") else v
     if isinstance(v, list): return [fix(x, old) for x in v]
@@ -140,24 +158,16 @@ def fix(v, old):
     return v
 for n in names:
     p = os.path.join(root, "terminal", f"strata-{n}.json")
+    if not os.path.exists(p): continue
     d = json.load(open(p))
-    old = os.path.dirname(d["cwd"].rstrip("/"))          # the checkout the config was written in
+    old = os.path.dirname(d["cwd"].rstrip("/"))
     d = fix(d, old)
     d["lib_dirs"] = [os.path.join(rocm, "lib")]
     json.dump(d, open(p, "w"), indent=1)
     print(f"ok {os.path.basename(p)}" + (f"  (was {old})" if old != root else ""))
-EOF
-# rocBLAS tuning table: only valid for the exact rocBLAS build it was made with
-if [ -n "$RB" ]; then
-  RBVER="$(strings "$RB" 2>/dev/null | grep -m1 -oE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9a-f]{8,}' || true)"
-  TBL="$(ls "$T"/tools/hip/"${GPU_ARCH:-gfx1034}"-rocblas-*.txt 2>/dev/null | head -1 || true)"
-  if [ -n "$TBL" ] && [ -n "$RBVER" ] && ! grep -q "$RBVER" <<<"$TBL"; then
-    warn "rocBLAS here is $RBVER but the tuning table is $(basename "$TBL"): the engine will skip it"
-    warn "(everything works, prefill ~12-37% slower). See README: 'rocBLAS tuning table'."
-  fi
-fi
+PYEOF
 
-# ---------------------------------------------------------------- 7. launcher
+# ---------------------------------------------------------------- 8. launcher
 if [ "$LINK" = 1 ]; then
   step "launcher"
   mkdir -p "$HOME/.local/bin"
@@ -169,4 +179,4 @@ fi
 step "done"
 "$ROOT/ministrata" --list
 echo
-echo "start one:  ministrata mellum-instruct      (OpenAI API on http://0.0.0.0:8080/v1)"
+echo "start one:  ministrata qwen4                (OpenAI API on http://0.0.0.0:8080/v1)"

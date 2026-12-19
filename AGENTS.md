@@ -1,0 +1,94 @@
+# AGENTS.md — Technical & Optimization Reference for `ministrata-1034`
+
+Concise, machine-oriented guide for coding agents and LLMs working on `ministrata-1034` (PolyStrata/Strata fork tuned for 4 GB AMD RDNA2 `gfx1034` GPUs: RX 6400, RX 6500M, RX 6500 XT).
+
+---
+
+## 1. Repository Layout
+
+- `engine/` — C++/HIP inference engine (`strata` q4_lite for Qwen4-35B-A3B; `strata-poly` for Mellum 2.1 / MiniCPM5).
+  - `engine/include/strata/hip_compat/intrinsics.hpp` — `sdot4` / RDNA2 Wave32 intrinsics.
+  - `engine/src/core/pinned.cu` — Expert arena host-memory pinning (`STRATA_ARENA_PIN_GIB`).
+  - `engine/src/core/expert_source.cpp` — File-backed expert streaming (`STRATA_PARTIAL_PIN_GIB`).
+  - `engine/src/core/verify.cpp` — Speculative verify loop & persistent GDN megakernel (`STRATA_MEGAKERNEL`).
+  - `engine/src/core/mtp.cpp` — MTP drafter & prefill sync (`STRATA_MTP_PREFILL_SYNC`).
+  - `engine/src/prefill/prefill.cpp` — Batched prompt prefill, event cadence (`STRATA_PREFILL_COPY_EVENT_EVERY`), CPU share (`STRATA_PREFILL_CPU_SHARE`), rocBLAS tuning.
+  - `engine/src/program/generate.cpp` — CLI, serve loop, small-card prompt path (`--prefill auto`), adaptive overlap (`STRATA_ADAPT_OVERLAP`).
+- `terminal/` — Python server (`serve/server.py`, `serve/models.py`), run configs (`strata-*.json`), packing & tuning tools:
+  - `terminal/tools/iq_pack.py` — Packs dense tensors + tokenizer from GSQ-RCO GGUF shard 1 (`--compat-bf16`).
+  - `terminal/tools/mtp_rt_gguf.py` — Extracts `blk.40` MTP drafter from shard 1.
+  - `terminal/tools/hip/auto_tune_rocblas.py` — Cross-platform auto-tuner for `tune_rocblas` (default + Qwen4 `n_embd=2048` shapes).
+  - `terminal/tools/hip/gfx1034-rocblas-*.txt` — Version-pinned `STRATA_ROCBLAS_TUNING_V1` tables.
+  - `terminal/tools/vision/` — Standalone CPU/GPU `strata-vision` Qwen vision tower (zero llama.cpp/ggml deps; needs `stb_image.h`).
+  - `terminal/bench_deterministic.py` — Routing-entropy-controlled benchmark (R0/R1/R2).
+- `build.sh`, `install.sh`, `install.ps1` — Linux and Windows build/install automation (with automatic rocBLAS tuning).
+- `models.manifest.json` — Model download manifest (SHA-256 + byte sizes).
+
+---
+
+## 2. Build Targets & Commands
+
+| Target | Build Command (Linux) | Output Binary |
+|---|---|---|
+| Qwen4 engine + rocBLAS tuner | `./build.sh q4lite` | `terminal/build-q4lite/strata`, `terminal/build-q4lite/tune_rocblas` |
+| Mellum / MiniCPM5 engine | `./build.sh poly` | `terminal/build-tune/strata-poly` |
+| CPU on-demand vision encoder | `./build.sh vision` | `terminal/build-vision/bin/strata-vision` |
+| Windows Qwen4 + tuner | `.\install.ps1 -Models none` | `terminal\build-q4lite\strata.exe`, `tune_rocblas.exe` |
+
+**Note for `strata-vision`:** `terminal/tools/vision/own/CMakeLists.txt` expects `stb_image.h`; on Arch/Debian install `stb` / `libstb-dev` and pass `-DCMAKE_CXX_FLAGS="-I/usr/include/stb"` (handled automatically by `./build.sh vision`).
+
+---
+
+## 3. Hardware Rooflines (`gfx1034` RX 6400 + 16 GB RAM)
+
+- **GPU:** 4,080 MiB VRAM (`4,056 MiB` usable on Linux `/dev/kfd` vs. `~3,523 MiB` on Windows WDDM), 12 CUs (all 12 available on `/dev/kfd`; 4 reserved on WDDM), PCIe 3.0 ×4 (~3.2 GB/s real DMA).
+- **CPU:** Intel i7-4790 (4C/8T Haswell; CPUs `0–3` = physical cores, `4–7` = HT siblings; ~7.1 GB/s CPU expert pool). `strata` pins host thread to CPU 0 and 3 pool workers to CPUs `1,2,3` automatically — **do NOT restrict the systemd unit with `CPUAffinity=0-3`** (let aux/IO/vision threads use `4–7`).
+- **Prefill roofline:** At `--prefill 512`, 4k prompts stream ~8.8 GiB of uncached experts 8× over 3.2 GB/s PCIe → capped at `~175 tok/s`. Switching to `--prefill auto` activates `strata::small_card_prompt_path`, lifting 4k prefill to **`228.5 tok/s`**.
+- **Decode roofline:** Bounded by dual-channel DDR3 bandwidth for the ~42% of routed experts missing the 0.73 GiB GPU cache (`788 slots`, `58.1%` hit rate) → **`22.4–22.6 tok/s`**.
+
+---
+
+## 4. Verified Optimization Knobs (Linux `/dev/kfd` vs. Windows WDDM)
+
+| Knob | Linux `/dev/kfd` | Windows WDDM | Impact & Reason |
+|---|---|---|---|
+| `--expert-cache auto` | **ON** | **ON** | Lets prefill borrow expert cache slots instead of allocating separate ~292 MiB buffers. |
+| `--vram-reserve-mib` | **`160`** (788 slots, 92 MiB free) | **`256`** | `160` adds +112 GPU expert slots (+12–15% long TG) safely on `/dev/kfd`. |
+| `--prefill` | **`auto`** | `512` | `auto` unlocks small-card prompt path (**+30% PP**: `175.6 -> 228.5 tok/s`). |
+| `--pcie-frac` | **`0.35`** | auto | Avoids slow 1st request while auto-calibrating up from `0.09`. |
+| `STRATA_ARENA_PIN_GIB` | **UNSET** (100% pin, 9.39 GiB) | `5` (WDDM cap) | Requires Linux `ulimit -l unlimited`, `amdgpu.gttsize=12288`, `ttm.pages_limit=3145728`. Note: Qwen4's resident arena reads `STRATA_ARENA_PIN_GIB`, while `FileExpertSource` reads `STRATA_PARTIAL_PIN_GIB`. |
+| `STRATA_MEGAKERNEL` | **`1`** | **`0`** | +2–4% decode on all 12 CUs (`/dev/kfd`); regresses -4–6% under WDDM. |
+| `STRATA_ADAPT_OVERLAP` | **`1`** | **`0`** | +6% long decode on `/dev/kfd`; refused/faults under Windows HIP WDDM. |
+| `STRATA_PREFILL_COPY_EVENT_EVERY` | **`1`** (default) | `1` | KFD event overhead is negligible; `4/8/16` are flat. |
+| `--spec` | **`2`** | **`2`** | `--spec 1` is CLI-rejected with `--mtp`; `--spec 3/4` regress decode (-3% to -16%) due to wider verify windows routing more unique experts. |
+| `STRATA_ROCBLAS_TUNING` | `terminal/tools/hip` | `terminal\tools\hip` | **Must match exact `rocBLAS` version** AND contain Qwen4 `n_embd=2048` rows (frees 22 MiB workspace VRAM + +9.5% long TG). |
+
+### Ruled-Out / Do-Not-Enable Settings on `gfx1034`
+- **Static 2 MiB hugepages (`vm.nr_hugepages=4850`):** Measured completely flat vs. `transparent_hugepage=madvise` (`228.4` vs `228.3` PP; `20.1` vs `20.1` TG) while permanently locking 9.5 GiB RAM. **Do not enable.**
+- **RDNA3 DPP `row_xmask` (`0x160..0x16f`):** RDNA3+ (`gfx11+`) only; produces NaN/non-finite logits on RDNA2 `gfx1034`. Always use RDNA2 `quad_perm`/`row_bcast`/`permlanex16` + `__shfl_xor_sync`.
+- **`--kv-resident > 20480` on 4 GB VRAM:** Fits up to `49152` without OOM, but trades down expert cache slots (`213 -> 41`), dropping decode by `-13%`.
+- **Larger Qwen4 quants (`IQ3_M` / `Q3_K_M` / `Q4_K_M`) on 16 GB RAM:** Exceed 15.5 GiB usable RAM and spill to SATA SSD (`<80 PP / 4–8 TG`). `IQ2_S` is the sweet spot.
+
+---
+
+## 5. Multi-Model Switching & On-Demand Vision
+
+- **On-demand switching:** Set `"switch_on_request": true` in each `terminal/strata-*.json`. `serve/models.py` auto-discovers all `strata-*.json` files and `Service.switch_model` enforces strictly **one resident model at a time** (~35–39 s swap).
+- **Shared PLE shard:** All Qwen4-35B-A3B GSQ-RCO variants (`qwen4`, `qwen4-swift`, `qwen4-abliterated`) share the 21.76 GB Q8_0 `00002-of-00002.gguf` PLE table via symlink.
+- **On-demand CPU vision:** Add `"--vision"` to `args` and a `"vision"` block with `"gpu": false, "idle_s": 120, "max_tokens": 512`. `strata-vision` spawns lazily on image requests and unloads after idle timeout with **0 MiB VRAM** usage.
+
+---
+
+## 6. Testing & Verification Protocol
+
+- Wrap every automated benchmark run in `timeout 180` so a GPU fault cannot stall sessions.
+- Use `--prompt-cache 0` for clean A/B measurements (0 reused tokens), 1 warmup + >=3 timed runs, reporting medians.
+- Always check `dmesg -T | grep -iE 'amdgpu|kfd|fault|hang|reset|oom|evict'` after kernel/flag changes.
+- Verify rocBLAS table activation in stderr: `prefill gemm: rocBLAS tuning enabled (N rows, M with a solution, gfx1034, rocBLAS X.Y.Z)`.
+- To regenerate rocBLAS tuning after a ROCm upgrade:
+  ```bash
+  terminal/.venv/bin/python terminal/tools/hip/auto_tune_rocblas.py \
+    --tune-bin terminal/build-q4lite/tune_rocblas \
+    --out-dir terminal/tools/hip \
+    --rocm-lib /opt/rocm/lib --force
+  ```
