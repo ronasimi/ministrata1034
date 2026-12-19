@@ -76,14 +76,14 @@ Controlled A/B suite on Arch Linux (`7.3.9-arch1-1`, ROCm `10.2.0` / rocBLAS `5.
 
 | Config | Short TTFT (ms) | Long PP (tok/s) | Short / Long TG (tok/s) | Peak VRAM (Free) | Notes |
 |---|---:|---:|---:|---:|---|
-| **`llama.cpp` Historical Baseline** *(IQ2_XXS, local)* | — | 58.4 *(40.3 med)* | 8.95 *(6.59 med)* | CPU / N/A | No completed vision result |
+| **`llama.cpp` Historical Baseline** *(IQ2_XXS, no MTP, untuned flags)* | — | 58.4 *(40.3 med)* | 8.95 *(6.59 med)* | CPU / N/A | Different quant (`IQ2_XXS` vs `IQ2_S`), no MTP, unspecified flags |
 | **Linux Baseline** (`ec=212`, `prefill=512`, 5 GiB pin, `MK=0`, `OV=0`) | 1689.9 | 168.6 | 19.3 / 18.0 | 3876 MiB (204) | Windows-equivalent settings; 213 slots |
 | **Exp 1A:** `--expert-cache auto --vram-reserve-mib 256` | 1786.1 | 169.1 | 21.0 / 21.2 | 3916 MiB (165) | 675 slots (0.62 GiB) via slot-borrowing |
 | **Exp 2:** 100% Pinned Experts (9.39 GiB KFD DMA) | **1560.6** | 175.1 | 19.0 / 19.1 | 3875 MiB (205) | Full `cudaHostRegister PORTABLE`; -7.7% TTFT |
 | **Exp 3:** `STRATA_MEGAKERNEL=1` (all 12 CUs) | 1697.6 | 168.3 | 20.0 / 18.4 | 3877 MiB (203) | Reverses Windows WDDM -4..6% regression |
 | **Exp 4A:** `STRATA_ADAPT_OVERLAP=1` | 1692.8 | 168.2 | 18.8 / 19.1 | 3877 MiB (203) | 100% stable on `/dev/kfd` (faulted on WDDM) |
 | **Exp 5:** Combined Optimal (`--prefill 512`, 5-run median) | 1658.2 | 175.6 | **22.7 / 22.2** | 3912 MiB (168) | +17.6% / +23.3% decode, 0 `dmesg` faults |
-| **Exp 6:** + `--prefill auto` (small-card prompt path) | 1645.5 | 228.3 | 21.8 / 20.1 | 3914 MiB (166) | **+35.4% PP** (4k TTFT `23.4 s -> 18.0 s`) |
+| **Exp 6:** + `--prefill auto` (small-card prompt path) | 1645.5 | 228.3 | 21.8 / 20.1 | 3914 MiB (166) | **+35.4% PP vs. Linux Baseline** (+30.0% vs. Exp 5; 4k TTFT `23.4 s -> 18.0 s`) |
 | **Exp 7 (Final):** + `--vram-reserve-mib 160` + Qwen4 rocBLAS (221 rows) + `--pcie-frac 0.35` | 1664.3 | **228.5** | **22.4 / 22.6** | 3988 MiB (92) | **788 slots (0.73 GiB)**, 58.1% hit, 0 `dmesg` faults |
 | **Live HTTP + On-Demand CPU Vision (`--vision`)** | — | 196.2 | — / 20.7 | 3988 MiB (92) | 4,259-tok HTTP prompt; 64×64 PNG answered in `5.58 s` (0 MiB VRAM) |
 
@@ -139,6 +139,11 @@ To unlock 100% expert DMA pinning (9.39 GiB) and maximum throughput on a 16 GB R
 - **On-demand CPU vision** (`terminal/tools/vision`): `strata-vision` spawns lazily on image requests and unloads after 120 s idle with **0 MiB VRAM** overhead.
 
 For LLM / coding-agent technical details, architecture maps, and exact optimization rules, see **[AGENTS.md](AGENTS.md)**.
+
+## Security Note
+
+- **Network bind:** `ministrata` / `serve/server.py` binds to `0.0.0.0:8080` by default with no authentication. On shared networks, pass `--host 127.0.0.1` (recommended default for single-user setups) or place the server behind an authenticated reverse proxy.
+- **Kernel `mitigations=off`:** Disabling CPU speculative-execution mitigations in the host tuning snippet is only appropriate on a dedicated, isolated inference box running trusted workloads.
 
 ## Credits
 
